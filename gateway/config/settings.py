@@ -1,21 +1,28 @@
 import os
 
+# Tự động nạp biến môi trường từ tệp .env nếu tồn tại
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_ENV_FILE = os.path.join(_PROJECT_ROOT, ".env")
+if os.path.exists(_ENV_FILE):
+    with open(_ENV_FILE, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                key, val = line.split("=", 1)
+                os.environ.setdefault(key.strip(), val.strip())
+
 # ==========================================
 # 1. CHẾ ĐỘ VẬN HÀNH GATEWAY
 # ==========================================
-# True: Giả lập mạch Yolo UNO trên PC (dùng khi làm ở nhà)
-# False: Kết nối mạch Yolo UNO thật qua USB Serial & BLE (dùng tại Lab)
 USE_MOCK_DEVICE = os.getenv("USE_MOCK_DEVICE", "true").lower() == "true"
 
 # ==========================================
 # 2. CẤU HÌNH GIAO TIẾP YOLO UNO (SERIAL & BLE)
 # ==========================================
-# Trên Fedora/Linux thường là /dev/ttyACM0 hoặc /dev/ttyUSB0; trên Windows là COMx
 SERIAL_PORT = os.getenv("SERIAL_PORT", "/dev/ttyACM0")
 SERIAL_BAUD_RATE = 115200
 TELEMETRY_INTERVAL_SEC = 2.0
 
-# Cấu hình BLE (T03 - khớp với config.h trên firmware)
 ENABLE_BLE_SCANNER = True
 BLE_DEVICE_NAME = "YoloUNO_EnvNode"
 BLE_SERVICE_UUID = "4fafc201-1fb5-459e-8fcc-c5c9c331914b"
@@ -32,7 +39,7 @@ TEMP_HYSTERESIS = 29.0
 LIGHT_LOW_THRESHOLD = 30
 
 # ==========================================
-# 4. CẤU HÌNH COREIOT CLOUD (Cập nhật ở Buổi 5)
+# 4. CẤU HÌNH COREIOT CLOUD
 # ==========================================
 COREIOT_HOST = os.getenv("COREIOT_HOST", "app.coreiot.io")
 COREIOT_PORT = int(os.getenv("COREIOT_PORT", "1883"))
