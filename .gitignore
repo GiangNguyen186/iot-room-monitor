@@ -21,3 +21,7 @@ gateway/config/secrets.py
 .DS_Store
 Thumbs.db
 *.tmp
+
+# Runtime IPC state files
+gateway/config/runtime_state.json
+gateway/config/ui_commands.json
