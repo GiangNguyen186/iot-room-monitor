@@ -1,0 +1,20 @@
+=== BÁO CÁO HUẤN LUYỆN MÔ HÌNH AI ISOLATION FOREST (T09) ===
+Tổng số mẫu huấn luyện: 500 (Normal: 450, Anomaly: 50)
+Tỷ lệ nhiễm bất thường (contamination): 0.1
+Tệp dữ liệu CSV: /home/w7thm/Documents/HCMUT/K26/HK261/PTappIOT/BTL/iot-room-monitor/gateway/ai/room_env_data.csv
+Tệp mô hình đã lưu: /home/w7thm/Documents/HCMUT/K26/HK261/PTappIOT/BTL/iot-room-monitor/gateway/ai/isolation_forest.joblib
+
+--- Ma trận nhầm lẫn (Hàng: Thực tế [Normal, Anomaly] | Cột: Dự đoán) ---
+[[449   1]
+ [  1  49]]
+
+--- Chỉ số đánh giá phân loại ---
+              precision    recall  f1-score   support
+
+  Normal (1)     0.9978    0.9978    0.9978       450
+Anomaly (-1)     0.9800    0.9800    0.9800        50
+
+    accuracy                         0.9960       500
+   macro avg     0.9889    0.9889    0.9889       500
+weighted avg     0.9960    0.9960    0.9960       500
+
