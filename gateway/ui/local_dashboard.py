@@ -1,46 +1,44 @@
+"""Custom Unslopped Multi-Room Local Gateway Web UI (T10, N06).
+
+Served via Starlette + Uvicorn on http://127.0.0.1:8501.
+Works either alongside an external `gateway/main.py` daemon via shared WAL SQLite,
+or standalone with an internal background orchestrator thread.
+"""
+
+from __future__ import annotations
+
+import contextlib
 import json
 import os
 import sys
 import threading
 import time
-from collections import deque
-from datetime import datetime
-from typing import Any, Dict, List, Optional
+import urllib.parse
+from typing import Any, AsyncIterator, Dict, Optional
 
-import pandas as pd
-import streamlit as st
+import uvicorn
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
 
-# Đảm bảo Python nhận diện đúng thư mục gốc dự án khi chạy bằng `streamlit run`
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if _PROJECT_ROOT not in sys.path:
     sys.path.insert(0, _PROJECT_ROOT)
 
-from gateway.ai.anomaly_detector import AnomalyDetector
-from gateway.config import settings
-from gateway.core.device_bridge import DeviceBridge
+from gateway.config import settings  # noqa: E402
+from gateway.main import IoTGatewayOrchestrator, is_orchestrator_locked  # noqa: E402
+from gateway.storage.db_manager import DatabaseManager, PRIMARY_ROOM_ID  # noqa: E402
 
-UI_COMMANDS_PATH = os.path.join(settings.BASE_DIR, "config", "ui_commands.json")
-
-
-def _atomic_write_json(path: str, payload: Dict[str, Any]) -> None:
-    """Ghi tệp JSON theo cơ chế atomic để tránh xung đột đọc/ghi giữa các tiến trình."""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp_path = f"{path}.tmp"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=2)
-    os.replace(tmp_path, path)
+STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 
-def _read_external_gateway_state(max_age_sec: float = 6.0) -> Optional[Dict[str, Any]]:
-    """
-    Kiểm tra xem tiến trình nền `gateway/main.py` có đang cập nhật trạng thái hay không.
-    Trả về dict trạng thái nếu dữ liệu còn mới (<= max_age_sec), ngược lại trả về None.
-    """
+def _read_external_snapshot(max_age_sec: float = 6.0) -> Optional[Dict[str, Any]]:
     if not os.path.exists(settings.SHARED_STATE_PATH):
         return None
     try:
-        age = time.time() - os.path.getmtime(settings.SHARED_STATE_PATH)
-        if age > max_age_sec:
+        if time.time() - os.path.getmtime(settings.SHARED_STATE_PATH) > max_age_sec:
             return None
         with open(settings.SHARED_STATE_PATH, "r", encoding="utf-8") as f:
             return json.load(f)
@@ -48,238 +46,233 @@ def _read_external_gateway_state(max_age_sec: float = 6.0) -> Optional[Dict[str,
         return None
 
 
-def _enqueue_external_command(cmd_dict: Dict[str, Any]) -> None:
-    """Gửi lệnh điều khiển từ UI sang tiến trình `gateway/main.py` qua tệp hàng đợi."""
-    existing: List[Dict[str, Any]] = []
-    if os.path.exists(UI_COMMANDS_PATH):
-        try:
-            with open(UI_COMMANDS_PATH, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, list):
-                    existing = data
-        except Exception:
-            existing = []
+class LocalWebRuntime:
+    """Binds web routes to SQLite and manages optional embedded orchestrator fallback."""
 
-    cmd_entry = dict(cmd_dict)
-    cmd_entry["queued_at"] = time.time()
-    existing.append(cmd_entry)
-    _atomic_write_json(UI_COMMANDS_PATH, existing)  # type: ignore[arg-type]
+    def __init__(self, db: Optional[DatabaseManager] = None, auto_start_embedded: bool = True) -> None:
+        self._custom_db = db is not None
+        self.db = db or DatabaseManager()
+        self.auto_start_embedded = auto_start_embedded
+        self.embedded_orch: Optional[IoTGatewayOrchestrator] = None
+        self._orch_thread: Optional[threading.Thread] = None
 
+    def startup(self) -> None:
+        if not self.auto_start_embedded:
+            return
+        # When running against an explicit custom DB (e.g., tests), never attach to host runtime_state
+        if not self._custom_db and (_read_external_snapshot() is not None or is_orchestrator_locked()):
+            return
+        self.embedded_orch = IoTGatewayOrchestrator(db=self.db, lock_host=not self._custom_db)
+        self._orch_thread = threading.Thread(target=self.embedded_orch.start, daemon=True)
+        self._orch_thread.start()
 
-class StandaloneDashboardRunner:
-    """
-    Bộ chạy nền nội bộ khi mở Streamlit độc lập (chưa bật `gateway/main.py`).
-    Được bọc bởi `@st.cache_resource` để không bị khởi tạo lại mỗi lần UI refresh.
-    """
+    def shutdown(self) -> None:
+        if self.embedded_orch is not None:
+            self.embedded_orch.stop()
+            self.embedded_orch = None
 
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self.detector = AnomalyDetector(consecutive_threshold=2)
-        self.bridge = DeviceBridge(on_telemetry=self._on_telemetry)
-        self.latest: Optional[Dict[str, Any]] = None
-        self.history: deque = deque(maxlen=60)
-        self.event_logs: deque = deque(maxlen=30)
-        self._last_ai_status = "Normal"
-        self.bridge.start()
+    def runner_mode(self) -> str:
+        ext = _read_external_snapshot()
+        if self.embedded_orch is not None:
+            return "standalone_embedded"
+        if ext is not None or is_orchestrator_locked():
+            return "external_gateway"
+        return "db_only"
 
-    def _on_telemetry(self, pkt: Dict[str, Any]) -> None:
-        ai_res = self.detector.predict(pkt["temp"], pkt["hum"])
-        now_str = datetime.now().strftime("%H:%M:%S")
+    def build_state_payload(
+        self,
+        room_id: Optional[str] = None,
+        event_room: Optional[str] = None,
+        event_severity: Optional[str] = None,
+        event_ack: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        rooms = self.db.list_rooms(enabled_only=True)
+        ext = _read_external_snapshot()
 
-        record = {
-            "time": now_str,
-            "temp": pkt["temp"],
-            "hum": pkt["hum"],
-            "light": pkt["light"],
-            "fan_state": pkt["fan_state"],
-            "mode": pkt["mode"],
-            "ip": pkt.get("ip", "N/A"),
-            "ble_active": pkt.get("ble_active", False),
-            "source": pkt.get("source", "mock"),
-            "ai_status": ai_res["ai_status"],
-            "ai_score": ai_res["ai_score"],
+        live_map: Dict[str, Dict[str, Any]] = {}
+        cloud_connected = False
+        outbox_count = self.db.count_outbox()
+
+        if self.embedded_orch is not None:
+            with self.embedded_orch._lock:
+                live_map = {k: dict(v) for k, v in self.embedded_orch._last_room_state.items()}
+            cloud_connected = bool(self.embedded_orch.cloud and self.embedded_orch.cloud.connected)
+        elif ext is not None:
+            live_map = dict(ext.get("rooms") or {})
+            cloud_connected = bool(ext.get("cloud_connected", False))
+            outbox_count = int(ext.get("outbox_count", outbox_count))
+
+        enriched_rooms = []
+        for r in rooms:
+            rid = r["room_id"]
+            live = live_map.get(rid)
+            if live is None:
+                hist1 = self.db.get_telemetry_history(room_id=rid, limit=1)
+                if hist1:
+                    live = hist1[-1]
+            r_copy = dict(r)
+            r_copy["live"] = live
+            enriched_rooms.append(r_copy)
+
+        target_room = room_id if any(r["room_id"] == room_id for r in rooms) else (
+            rooms[0]["room_id"] if rooms else PRIMARY_ROOM_ID
+        )
+        history = self.db.get_telemetry_history(room_id=target_room, limit=90)
+        events = self.db.list_events(
+            room_id=event_room or None,
+            severity=event_severity or None,
+            acknowledged=event_ack,
+            limit=120,
+        )
+        event_stats = self.db.get_event_stats(room_id=event_room or None)
+        commands = self.db.list_commands(limit=50)
+
+        return {
+            "gateway": {
+                "gateway_name": settings.GATEWAY_DEVICE_NAME,
+                "cloud_connected": cloud_connected,
+                "outbox_count": outbox_count,
+                "runner_mode": self.runner_mode(),
+            },
+            "rooms": enriched_rooms,
+            "selected_room_id": target_room,
+            "active_room_history": history,
+            "events": events,
+            "event_stats": event_stats,
+            "commands": commands,
         }
 
-        with self._lock:
-            self.latest = record
-            self.history.append(
-                {
-                    "Thời gian": now_str,
-                    "Nhiệt độ (°C)": pkt["temp"],
-                    "Độ ẩm (%)": pkt["hum"],
-                }
+
+def create_app(db: Optional[DatabaseManager] = None, auto_start_embedded: bool = True) -> Starlette:
+    """Create configured Starlette ASGI app for the Unslopped Local Web UI."""
+    runtime = LocalWebRuntime(db=db, auto_start_embedded=auto_start_embedded)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: Starlette) -> AsyncIterator[None]:
+        runtime.startup()
+        try:
+            yield
+        finally:
+            runtime.shutdown()
+
+    async def index(_request: Request) -> FileResponse:
+        return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+
+    async def get_state(request: Request) -> JSONResponse:
+        q = request.query_params
+        ack_raw = q.get("event_ack")
+        ack_filter: Optional[bool] = None
+        if ack_raw == "1":
+            ack_filter = True
+        elif ack_raw == "0":
+            ack_filter = False
+        payload = runtime.build_state_payload(
+            room_id=q.get("room_id"),
+            event_room=q.get("event_room"),
+            event_severity=q.get("event_severity"),
+            event_ack=ack_filter,
+        )
+        return JSONResponse(payload)
+
+    async def add_room(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+            created = runtime.db.create_simulated_room(
+                room_id=str(body.get("room_id", "")),
+                display_name=str(body.get("display_name", "")),
+                profile=str(body.get("profile", "living_room")),
+                temp_threshold=float(body.get("temp_threshold", settings.TEMP_HIGH_THRESHOLD)),
+                temp_hysteresis=float(body.get("temp_hysteresis", settings.TEMP_HYSTERESIS)),
+                light_threshold=int(body.get("light_threshold", settings.LIGHT_LOW_THRESHOLD)),
             )
-            # Ghi nhận sự kiện khi phát hiện bất thường hoặc vượt ngưỡng nhiệt độ
-            if ai_res["ai_status"] == "Anomaly" and self._last_ai_status != "Anomaly":
-                self.event_logs.appendleft(
-                    {
-                        "Thời điểm": now_str,
-                        "Loại sự kiện": "AI Anomaly Detected",
-                        "Nhiệt độ (°C)": pkt["temp"],
-                        "Độ ẩm (%)": pkt["hum"],
-                        "Điểm AI": ai_res["ai_score"],
-                        "Trạng thái quạt": "BẬT" if pkt["fan_state"] else "TẮT",
-                    }
-                )
-            self._last_ai_status = ai_res["ai_status"]
+            if runtime.embedded_orch is not None:
+                runtime.embedded_orch._sync_registered_rooms()
+            return JSONResponse({"status": "created", "room": created}, status_code=201)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"error": f"Failed to add room: {exc}"}, status_code=400)
 
-    def get_snapshot(self) -> Dict[str, Any]:
-        with self._lock:
-            return {
-                "latest": dict(self.latest) if self.latest else None,
-                "history": list(self.history),
-                "events": list(self.event_logs),
-            }
+    async def remove_room(request: Request) -> JSONResponse:
+        room_id = urllib.parse.unquote(request.path_params["room_id"])
+        try:
+            deleted = runtime.db.delete_room(room_id)
+            if not deleted:
+                return JSONResponse({"error": f"Room '{room_id}' not found."}, status_code=404)
+            if runtime.embedded_orch is not None:
+                runtime.embedded_orch._sync_registered_rooms()
+            return JSONResponse({"status": "deleted", "room_id": room_id})
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
 
-    def send_command(self, cmd_dict: Dict[str, Any]) -> bool:
-        if cmd_dict.get("cmd") == "simulateAnomaly":
-            self.bridge.trigger_mock_anomaly(ticks=6)
-            return True
-        return self.bridge.send_command(cmd_dict)
-
-
-@st.cache_resource
-def get_standalone_runner() -> StandaloneDashboardRunner:
-    return StandaloneDashboardRunner()
-
-
-def dispatch_command(cmd_dict: Dict[str, Any], is_external: bool) -> None:
-    if is_external:
-        _enqueue_external_command(cmd_dict)
-    else:
-        runner = get_standalone_runner()
-        runner.send_command(cmd_dict)
-
-
-# ==========================================
-# CẤU HÌNH TRANG & GIAO DIỆN CHÍNH STREAMLIT
-# ==========================================
-st.set_page_config(
-    page_title="IoT Room Monitor - Local Gateway",
-    page_icon="🌡️",
-    layout="wide",
-)
-
-st.title("🌡️ Hệ thống Giám sát & Điều khiển Môi trường Phòng (IoT Gateway Local)")
-st.caption(
-    f"Gateway: **{settings.GATEWAY_DEVICE_NAME}** | Thiết bị biên: **{settings.CHILD_DEVICE_NAME}** "
-    f"| Ngưỡng quạt tự động: **{settings.TEMP_HIGH_THRESHOLD}°C**"
-)
-
-
-@st.fragment(run_every=2)
-def render_live_dashboard() -> None:
-    external_state = _read_external_gateway_state()
-    is_external = external_state is not None
-
-    if is_external and external_state is not None:
-        snapshot = external_state
-        runtime_label = "Kết nối tiến trình nền `gateway/main.py` (Full Cloud Sync)"
-    else:
-        snapshot = get_standalone_runner().get_snapshot()
-        runtime_label = "Chế độ chạy độc lập Local UI (`DeviceBridge` + `AI` nội bộ)"
-
-    latest = snapshot.get("latest")
-    history = snapshot.get("history", [])
-    events = snapshot.get("events", [])
-
-    if not latest:
-        st.info("Đang chờ gói dữ liệu đầu tiên từ Yolo UNO...")
-        return
-
-    # 1. Thanh trạng thái kết nối tầng biên & giao thức
-    st.markdown(f"**Trạng thái vận hành:** {runtime_label}")
-    status_cols = st.columns(4)
-    status_cols[0].info(f"📡 Kênh dữ liệu: **{latest.get('source', 'N/A').upper()}**")
-    ble_text = "Đang hoạt động (OK)" if latest.get("ble_active") else "Chưa nhận tín hiệu"
-    status_cols[1].info(f"🔵 BLE Node (`T03`): **{ble_text}**")
-    status_cols[2].info(f"🌐 Webserver LAN (`T07`): **{latest.get('ip', 'N/A')}**")
-    status_cols[3].info(f"⚙️ Chế độ mạch: **{latest.get('mode', 'AUTO')}**")
-
-    st.divider()
-
-    # 2. Các thẻ chỉ số môi trường & trạng thái chấp hành
-    m1, m2, m3, m4 = st.columns(4)
-    temp_val = float(latest["temp"])
-    hum_val = float(latest["hum"])
-    light_val = int(latest["light"])
-    fan_on = bool(latest["fan_state"])
-
-    m1.metric(
-        label="Nhiệt độ phòng",
-        value=f"{temp_val:.1f} °C",
-        delta=f"{temp_val - settings.TEMP_HIGH_THRESHOLD:+.1f} °C so với ngưỡng",
-        delta_color="inverse",
-    )
-    m2.metric(label="Độ ẩm không khí", value=f"{hum_val:.1f} %")
-    m3.metric(label="Cường độ ánh sáng", value=f"{light_val} %")
-    m4.metric(
-        label="Quạt làm mát (Fan)",
-        value="ĐANG BẬT 🟢" if fan_on else "ĐANG TẮT ⚪",
-        delta=f"Mode: {latest.get('mode', 'AUTO')}",
-        delta_color="off",
-    )
-
-    # 3. Khối hiển thị kết quả phân tích AI cục bộ (T09) & Bảng điều khiển (T10)
-    col_ai, col_ctrl = st.columns([1.2, 1.8])
-
-    with col_ai:
-        st.subheader("🧠 Phân tích bất thường AI (T09)")
-        ai_status = latest.get("ai_status", "Normal")
-        ai_score = float(latest.get("ai_score", 0.0))
-
-        if ai_status == "Anomaly":
-            st.error(
-                f"🚨 **CẢNH BÁO BẤT THƯỜNG (ANOMALY)**\n\n"
-                f"Chỉ số rủi ro Isolation Forest: **{ai_score:.3f}** "
-                f"(Nhiệt độ: {temp_val:.1f}°C, Độ ẩm: {hum_val:.1f}%)"
+    async def send_room_command(request: Request) -> JSONResponse:
+        room_id = urllib.parse.unquote(request.path_params["room_id"])
+        room = runtime.db.get_room(room_id)
+        if not room:
+            return JSONResponse({"error": f"Room '{room_id}' not found."}, status_code=404)
+        try:
+            body = await request.json()
+            method = str(body.get("method", ""))
+            params = body.get("params")
+            cmd_row_id = runtime.db.enqueue_ui_command(
+                room_id=room_id,
+                method=method,
+                params=params,
+                origin="local_web",
             )
-        else:
-            st.success(
-                f"✅ **MÔI TRƯỜNG BÌNH THƯỜNG (NORMAL)**\n\n"
-                f"Chỉ số rủi ro Isolation Forest: **{ai_score:.3f}**"
-            )
+            if runtime.embedded_orch is not None:
+                runtime.embedded_orch._process_ui_command_queue()
+            return JSONResponse({"status": "queued", "ui_command_id": cmd_row_id})
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
 
-    with col_ctrl:
-        st.subheader("🎛️ Điều khiển thiết bị từ Gateway (T10)")
-        b1, b2, b3, b4 = st.columns(4)
+    async def ack_single_event(request: Request) -> JSONResponse:
+        event_id = int(request.path_params["event_id"])
+        note = ""
+        try:
+            body = await request.json()
+            note = str(body.get("note", ""))
+        except Exception:
+            pass
+        ok = runtime.db.acknowledge_event(event_id, note=note)
+        if not ok:
+            return JSONResponse({"error": "Event not found."}, status_code=404)
+        return JSONResponse({"status": "acknowledged", "id": event_id})
 
-        if b1.button("🟢 Bật Quạt", use_container_width=True):
-            dispatch_command({"cmd": "setFan", "value": True}, is_external)
-            st.toast("Đã gửi lệnh BẬT quạt!")
+    async def ack_all_events(request: Request) -> JSONResponse:
+        room_id = request.query_params.get("room_id")
+        count = runtime.db.acknowledge_all(room_id=room_id)
+        return JSONResponse({"status": "ok", "acknowledged_count": count})
 
-        if b2.button("🔴 Tắt Quạt", use_container_width=True):
-            dispatch_command({"cmd": "setFan", "value": False}, is_external)
-            st.toast("Đã gửi lệnh TẮT quạt!")
+    async def export_events_csv(request: Request) -> Response:
+        room_id = request.query_params.get("room_id")
+        csv_data = runtime.db.export_events_csv(room_id=room_id)
+        return PlainTextResponse(
+            content=csv_data,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="smartroom_events.csv"'},
+        )
 
-        if b3.button("🤖 Chế độ AUTO", use_container_width=True):
-            dispatch_command({"cmd": "setMode", "value": "AUTO"}, is_external)
-            st.toast("Đã chuyển sang chế độ AUTO!")
-
-        if b4.button("🔥 Giả lập quá nhiệt", use_container_width=True):
-            dispatch_command({"cmd": "simulateAnomaly", "value": True}, is_external)
-            st.toast("Đang giả lập tăng nhiệt vượt ngưỡng trong 12 giây...")
-
-    st.divider()
-
-    # 4. Biểu đồ chuỗi thời gian thực & Nhật ký sự kiện bất thường
-    chart_col, log_col = st.columns([1.6, 1.4])
-
-    with chart_col:
-        st.subheader("📈 Biểu đồ Nhiệt độ & Độ ẩm thời gian thực")
-        if len(history) >= 2:
-            df_hist = pd.DataFrame(history).set_index("Thời gian")
-            st.line_chart(df_hist, height=300)
-        else:
-            st.info("Đang tích lũy điểm dữ liệu để vẽ biểu đồ...")
-
-    with log_col:
-        st.subheader("📋 Nhật ký sự kiện bất thường (AI Events)")
-        if events:
-            df_events = pd.DataFrame(events)
-            st.dataframe(df_events, use_container_width=True, height=300, hide_index=True)
-        else:
-            st.caption("Chưa ghi nhận sự kiện bất thường nào. Bấm 'Giả lập quá nhiệt' để kiểm thử.")
+    routes = [
+        Route("/", index, methods=["GET"]),
+        Route("/api/state", get_state, methods=["GET"]),
+        Route("/api/rooms", add_room, methods=["POST"]),
+        Route("/api/rooms/{room_id}", remove_room, methods=["DELETE"]),
+        Route("/api/rooms/{room_id}/command", send_room_command, methods=["POST"]),
+        Route("/api/events/ack-all", ack_all_events, methods=["POST"]),
+        Route("/api/events/{event_id:int}/ack", ack_single_event, methods=["POST"]),
+        Route("/api/events/export.csv", export_events_csv, methods=["GET"]),
+        Mount("/static", app=StaticFiles(directory=STATIC_DIR), name="static"),
+    ]
+    app = Starlette(debug=False, routes=routes, lifespan=lifespan)
+    app.state.runtime = runtime
+    return app
 
 
-render_live_dashboard()
+def run_server(host: str = settings.WEB_HOST, port: int = settings.WEB_PORT) -> None:
+    app = create_app()
+    uvicorn.run(app, host=host, port=port, log_level="info")
+
+
+if __name__ == "__main__":
+    run_server()

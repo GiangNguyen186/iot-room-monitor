@@ -1,20 +1,25 @@
-=== BÁO CÁO HUẤN LUYỆN MÔ HÌNH AI ISOLATION FOREST (T09) ===
-Tổng số mẫu huấn luyện: 500 (Normal: 450, Anomaly: 50)
-Tỷ lệ nhiễm bất thường (contamination): 0.1
-Tệp dữ liệu CSV: /home/w7thm/Documents/HCMUT/K26/HK261/PTappIOT/BTL/iot-room-monitor/gateway/ai/room_env_data.csv
-Tệp mô hình đã lưu: /home/w7thm/Documents/HCMUT/K26/HK261/PTappIOT/BTL/iot-room-monitor/gateway/ai/isolation_forest.joblib
+=== BÁO CÁO HUẤN LUYỆN MÔ HÌNH AI TIME-SERIES ISOLATION FOREST v2.0 (T09) ===
+Features (6): temp, hum, light, temp_rise_rate, hum_rise_rate, temp_dev_pos
+Total dataset samples: 1470 across 30 independent episodes
+Train (Normal-only fit): 808 | Val: 300 | Held-out Test: 280
+Tuned parameters on Val: contamination=0.035, decision_offset=-0.040
+Avg batch inference time: 0.0304 ms/sample
 
---- Ma trận nhầm lẫn (Hàng: Thực tế [Normal, Anomaly] | Cột: Dự đoán) ---
-[[449   1]
- [  1  49]]
+--- Held-out Test Benchmark Comparison ---
+1. Isolation Forest (6-feat TS) : F1=0.9688 | Prec=1.0000 | Rec=0.9394 | ROC-AUC=1.0000 | FPR=0.0000
+2. One-Class SVM (6-feat TS)    : F1=0.7586 | Prec=0.6111 | Rec=1.0000 | ROC-AUC=0.9838 | FPR=0.0850
+3. Static Threshold Baseline    : F1=0.8250 | Prec=0.7021 | Rec=1.0000 | FPR=0.0567
 
---- Chỉ số đánh giá phân loại ---
+--- Held-out Test Confusion Matrix [[TN, FP], [FN, TP]] (IF) ---
+[[247   0]
+ [  2  31]]
+
+--- Held-out Test Classification Report (IF) ---
               precision    recall  f1-score   support
 
-  Normal (1)     0.9978    0.9978    0.9978       450
-Anomaly (-1)     0.9800    0.9800    0.9800        50
+  Normal (1)     0.9920    1.0000    0.9960       247
+Anomaly (-1)     1.0000    0.9394    0.9688        33
 
-    accuracy                         0.9960       500
-   macro avg     0.9889    0.9889    0.9889       500
-weighted avg     0.9960    0.9960    0.9960       500
-
+    accuracy                         0.9929       280
+   macro avg     0.9960    0.9697    0.9824       280
+weighted avg     0.9929    0.9929    0.9928       280

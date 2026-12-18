@@ -1,0 +1,421 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SmartRoom Gateway · Local Console</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand-row">
+          <div class="brand-title">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"/>
+              </svg>
+            </span>
+            <span>SmartRoom GW</span>
+          </div>
+          <span id="gwSeqBadge" class="meta-count mono">v2.0</span>
+        </div>
+
+        <!-- Primary & Simulated Room Directory -->
+        <div class="nav-section">
+          <div class="nav-label-row">
+            <span class="nav-label">Danh sách phòng</span>
+            <button id="btnOpenAddRoom" class="icon-tiny-btn" title="Thêm phòng giả lập Python" type="button">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+              </svg>
+            </button>
+          </div>
+          <div id="roomList" class="nav-section"></div>
+        </div>
+
+        <!-- Views Navigation -->
+        <div class="nav-section">
+          <div class="nav-label-row">
+            <span class="nav-label">Không gian làm việc</span>
+          </div>
+          <button class="nav-btn active" data-view="overview" type="button">
+            <span class="nav-left">
+              <span class="icon-box">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>
+                </svg>
+              </span>
+              <span class="nav-text">Giám sát thời gian thực</span>
+            </span>
+          </button>
+          <button class="nav-btn" data-view="events" type="button">
+            <span class="nav-left">
+              <span class="icon-box">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+                </svg>
+              </span>
+              <span class="nav-text">Sự kiện ghi nhận (N06)</span>
+            </span>
+            <span id="navUnackedCount" class="meta-count mono">0</span>
+          </button>
+          <button class="nav-btn" data-view="settings" type="button">
+            <span class="nav-left">
+              <span class="icon-box">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>
+                </svg>
+              </span>
+              <span class="nav-text">Ngưỡng & Truy vết lệnh</span>
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <div class="sidebar-foot">
+        <div class="cloud-row">
+          <span>CoreIOT MQTT</span>
+          <span id="cloudStatusText" class="mono">Checking</span>
+        </div>
+        <div class="cloud-row">
+          <span>Store-and-Forward</span>
+          <span id="outboxCountText" class="mono">0 queued</span>
+        </div>
+        <div id="gwModeText" class="credit-line mono">Mode: auto</div>
+        <div class="credit-line">UI refined with unslop (CC BY 4.0 · @heydamir)</div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="main-area">
+      <header class="topbar">
+        <div class="topbar-title-group">
+          <span id="topRoomDot" class="status-dot"></span>
+          <h1 id="topRoomName" class="page-title">Phòng chính · Yolo UNO ESP32-S3</h1>
+          <span id="topBackendBadge" class="tag-chip">ESP32-S3 Hardware</span>
+          <span id="topSeqTag" class="meta-count mono">seq --</span>
+        </div>
+        <div class="topbar-right">
+          <span id="topLinkDiag" class="meta-count mono">Waiting for packet</span>
+          <button id="btnTopAddRoom" class="btn" type="button">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+            </svg>
+            <span>Thêm phòng giả lập</span>
+          </button>
+        </div>
+      </header>
+
+      <div class="content">
+        <!-- VIEW 1: OVERVIEW -->
+        <section id="viewOverview" class="stack-col">
+          <!-- 4 Compact Stat Cards (Numbers & Reference Deltas only) -->
+          <div class="stat-grid">
+            <div class="card stat-card">
+              <span class="stat-label">Nhiệt độ phòng</span>
+              <span id="kpiTemp" class="stat-value tabular">--.- °C</span>
+              <span id="kpiTempDelta" class="stat-delta tabular">--</span>
+            </div>
+            <div class="card stat-card">
+              <span class="stat-label">Độ ẩm tương đối</span>
+              <span id="kpiHum" class="stat-value tabular">--.- %</span>
+              <span id="kpiHumDelta" class="stat-delta tabular">Heat index --.- °C</span>
+            </div>
+            <div class="card stat-card">
+              <span class="stat-label">Cường độ ánh sáng</span>
+              <span id="kpiLight" class="stat-value tabular">-- %</span>
+              <span id="kpiLightDelta" class="stat-delta tabular">--</span>
+            </div>
+            <div class="card stat-card">
+              <span class="stat-label">Quạt làm mát & Chế độ</span>
+              <span id="kpiFan" class="stat-value tabular">--</span>
+              <span id="kpiMode" class="stat-delta tabular">Mode --</span>
+            </div>
+          </div>
+
+          <!-- Asymmetric 2fr : 1fr Tier -->
+          <div class="workspace-split">
+            <!-- Hero Chart Moment -->
+            <div class="card">
+              <div class="panel-header">
+                <div>
+                  <div class="panel-title">Diễn biến nhiệt độ và độ ẩm theo thời gian thực</div>
+                  <div id="chartMetaCaption" class="panel-subtitle mono">90 mẫu gần nhất · Ngưỡng bật/tắt 30.0 / 29.0 °C</div>
+                </div>
+                <div class="chart-legend">
+                  <span class="legend-item">
+                    <span class="legend-swatch" style="background: var(--accent);"></span>
+                    <span>Nhiệt độ (°C)</span>
+                  </span>
+                  <span class="legend-item">
+                    <span class="legend-swatch" style="background: var(--text-muted);"></span>
+                    <span>Độ ẩm (%)</span>
+                  </span>
+                  <span class="legend-item">
+                    <span class="legend-swatch" style="background: var(--err);"></span>
+                    <span>Điểm bất thường AI</span>
+                  </span>
+                </div>
+              </div>
+              <div id="chartContainer" class="chart-wrap">
+                <svg id="telemetryChartSvg" class="chart-svg" viewBox="0 0 760 300" preserveAspectRatio="none"></svg>
+              </div>
+            </div>
+
+            <!-- Narrow Right Panel: AI Diagnosis + Local Controls -->
+            <div class="card stack-col">
+              <div>
+                <div class="panel-title">Chẩn đoán AI cục bộ (T09)</div>
+                <div class="panel-subtitle">Isolation Forest đa biến chuỗi thời gian</div>
+              </div>
+
+              <div class="diag-box">
+                <div class="diag-status-row">
+                  <span class="diag-status-label">
+                    <span id="aiDot" class="status-dot ok"></span>
+                    <span id="aiStatusText">Normal</span>
+                  </span>
+                  <span id="aiScoreText" class="mono meta-count">score 0.000</span>
+                </div>
+                <div id="aiReasonText" class="panel-subtitle">Normal baseline</div>
+              </div>
+
+              <div>
+                <div class="panel-subtitle" style="margin-bottom: 8px;">Điều khiển thiết bị (T10)</div>
+                <div class="control-grid">
+                  <button id="btnFanOn" class="btn btn-primary" type="button">Bật quạt</button>
+                  <button id="btnFanOff" class="btn" type="button">Tắt quạt</button>
+                  <button id="btnModeAuto" class="btn" type="button">Chế độ AUTO</button>
+                  <button id="btnModeManual" class="btn" type="button">Chế độ MANUAL</button>
+                </div>
+              </div>
+
+              <div class="kv-list">
+                <div class="kv-row">
+                  <span class="kv-k">Kênh truyền hiện tại</span>
+                  <span id="detSource" class="kv-v mono">--</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-k">BLE RSSI / Packet loss</span>
+                  <span id="detBleMetrics" class="kv-v mono">--</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-k">Webserver LAN (T07)</span>
+                  <span id="detIp" class="kv-v mono">--</span>
+                </div>
+                <div class="kv-row">
+                  <span class="kv-k">Độ trễ xử lý Gateway</span>
+                  <span id="detLatency" class="kv-v mono">--</span>
+                </div>
+              </div>
+
+              <!-- Simulation Scenario Injection (cleanly isolated from normal controls) -->
+              <div id="simScenarioBox" class="sim-box">
+                <span class="panel-subtitle">Kịch bản kiểm thử phòng</span>
+                <div class="sim-row">
+                  <select id="simScenarioSelect" style="flex: 1;">
+                    <option value="heat_spike">Tăng nhiệt nhanh (trước 30 °C)</option>
+                    <option value="over_temp">Quá nhiệt vượt ngưỡng (&gt; 32 °C)</option>
+                    <option value="humid_spike">Độ ẩm tăng đột biến</option>
+                    <option value="low_light">Che sáng bất thường</option>
+                    <option value="sensor_fault">Lỗi cảm biến DHT20</option>
+                  </select>
+                  <button id="btnInjectScenario" class="btn btn-compact" type="button">Kích hoạt</button>
+                  <button id="btnResetScenario" class="btn btn-compact" type="button">Khôi phục</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Compact N06 Event Preview below the fold -->
+          <div class="card">
+            <div class="panel-header">
+              <div>
+                <div class="panel-title">Sự kiện mới ghi nhận (N06)</div>
+                <div class="panel-subtitle">Tự động phát hiện bất thường AI, vượt ngưỡng, failover BLE và lỗi cảm biến vào SQLite</div>
+              </div>
+              <button id="btnJumpEvents" class="btn btn-compact" type="button">Mở danh sách đầy đủ</button>
+            </div>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Thời điểm</th>
+                    <th>Phòng</th>
+                    <th>Loại sự kiện</th>
+                    <th>Mức độ</th>
+                    <th>Mô tả</th>
+                    <th>Trạng thái</th>
+                  </tr>
+                </thead>
+                <tbody id="overviewEventsBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: PERSISTENT EVENT LOG (N06) -->
+        <section id="viewEvents" class="card stack-col hidden">
+          <div class="panel-header" style="margin-bottom: 0;">
+            <div>
+              <div class="panel-title">Trung tâm Sự kiện & Nhật ký Bền vững (N06)</div>
+              <div id="eventStatsLine" class="panel-subtitle mono">Tổng 0 · Chưa xác nhận 0</div>
+            </div>
+            <div class="filter-group">
+              <a class="btn btn-compact" href="/api/events/export.csv" download="smartroom_events.csv" style="text-decoration: none;">Xuất CSV</a>
+              <button id="btnAckAllEvents" class="btn btn-primary btn-compact" type="button">Xác nhận tất cả</button>
+            </div>
+          </div>
+
+          <div class="table-toolbar">
+            <div class="filter-group">
+              <select id="filterEventRoom">
+                <option value="">Tất cả phòng</option>
+              </select>
+              <select id="filterEventSeverity">
+                <option value="">Tất cả mức độ</option>
+                <option value="CRITICAL">CRITICAL</option>
+                <option value="MAJOR">MAJOR</option>
+                <option value="WARNING">WARNING</option>
+                <option value="INFO">INFO</option>
+              </select>
+              <select id="filterEventAck">
+                <option value="">Mọi trạng thái</option>
+                <option value="0">Chưa xác nhận</option>
+                <option value="1">Đã xác nhận</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="table-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>Thời gian</th>
+                  <th>Phòng</th>
+                  <th>Phân loại</th>
+                  <th>Mức độ</th>
+                  <th>Chi tiết sự kiện</th>
+                  <th>Trạng thái</th>
+                  <th>Hành động</th>
+                </tr>
+              </thead>
+              <tbody id="eventsTableBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- VIEW 3: THRESHOLDS & COMMAND AUDIT -->
+        <section id="viewSettings" class="stack-col hidden">
+          <div class="card stack-col">
+            <div>
+              <div class="panel-title">Cấu hình ngưỡng tự động & kênh truyền</div>
+              <div id="cfgRoomTargetNote" class="panel-subtitle">Đang chỉnh cấu hình cho phòng đã chọn</div>
+            </div>
+            <form id="thresholdForm" class="stack-col">
+              <div class="form-grid-3">
+                <label class="field">
+                  <span class="field-label">Ngưỡng bật quạt (°C)</span>
+                  <input id="cfgTempHigh" type="number" step="0.5" min="15" max="60" required />
+                </label>
+                <label class="field">
+                  <span class="field-label">Ngưỡng trễ tắt quạt (°C)</span>
+                  <input id="cfgTempHyst" type="number" step="0.5" min="10" max="55" required />
+                </label>
+                <label class="field">
+                  <span class="field-label">Ngưỡng ánh sáng yếu (%)</span>
+                  <input id="cfgLightLow" type="number" step="1" min="0" max="100" required />
+                </label>
+              </div>
+              <div class="filter-group">
+                <button class="btn btn-primary" type="submit">Lưu ngưỡng xuống thiết bị</button>
+                <span id="cfgSaveFeedback" class="panel-subtitle"></span>
+              </div>
+            </form>
+          </div>
+
+          <div class="card stack-col">
+            <div>
+              <div class="panel-title">Nhật ký truy vết lệnh điều khiển (Command Audit)</div>
+              <div class="panel-subtitle">Ghi nhận mọi lệnh từ Web Local, CoreIOT RPC và Shared Attributes kèm độ trễ ACK</div>
+            </div>
+            <div class="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Mã lệnh</th>
+                    <th>Phòng</th>
+                    <th>Nguồn</th>
+                    <th>Phương thức</th>
+                    <th>Tham số</th>
+                    <th>Trạng thái</th>
+                    <th>Độ trễ</th>
+                  </tr>
+                </thead>
+                <tbody id="commandsTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- Modal: Add Python-Simulated Room -->
+  <div id="addRoomModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="addRoomTitle">
+    <div class="modal-panel">
+      <div>
+        <h2 id="addRoomTitle" class="panel-title">Thêm phòng giám sát mới</h2>
+        <p class="panel-subtitle" style="margin-top: 4px;">
+          Phòng chính YoloUNO_Room1 gắn cố định với phần cứng ESP32-S3. Các phòng thêm mới sẽ chạy trình mô phỏng môi trường độc lập bằng Python và đồng bộ lên CoreIOT Gateway.
+        </p>
+      </div>
+
+      <form id="addRoomForm" class="stack-col">
+        <label class="field">
+          <span class="field-label">Mã thiết bị / Room ID (dùng trên CoreIOT)</span>
+          <input id="newRoomId" type="text" placeholder="SimRoom_2" pattern="[A-Za-z0-9][A-Za-z0-9_-]{1,31}" required />
+        </label>
+        <label class="field">
+          <span class="field-label">Tên hiển thị</span>
+          <input id="newRoomName" type="text" placeholder="Phòng Server tầng 2" required />
+        </label>
+        <label class="field">
+          <span class="field-label">Hồ sơ môi trường Python</span>
+          <select id="newRoomProfile">
+            <option value="living_room">Phòng sinh hoạt (27.5 °C · 63%)</option>
+            <option value="server_closet">Phòng máy / Server (29.4 °C · 49%)</option>
+            <option value="study_room">Phòng học / Làm việc (27.9 °C · 59%)</option>
+            <option value="bedroom">Phòng ngủ (26.2 °C · 60%)</option>
+            <option value="lab_room">Phòng thí nghiệm (28.3 °C · 64%)</option>
+          </select>
+        </label>
+        <div class="form-grid-3">
+          <label class="field">
+            <span class="field-label">Bật quạt (°C)</span>
+            <input id="newRoomHigh" type="number" step="0.5" value="30.0" min="15" max="60" />
+          </label>
+          <label class="field">
+            <span class="field-label">Tắt quạt (°C)</span>
+            <input id="newRoomHyst" type="number" step="0.5" value="29.0" min="10" max="55" />
+          </label>
+          <label class="field">
+            <span class="field-label">Ánh sáng (%)</span>
+            <input id="newRoomLight" type="number" step="1" value="30" min="0" max="100" />
+          </label>
+        </div>
+        <div id="addRoomError" class="panel-subtitle hidden" style="color: var(--err);"></div>
+        <div class="modal-actions">
+          <button id="btnCancelAddRoom" class="btn" type="button">Hủy</button>
+          <button class="btn btn-primary" type="submit">Tạo phòng Python</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

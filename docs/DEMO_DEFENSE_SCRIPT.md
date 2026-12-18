@@ -1,45 +1,38 @@
 # Kịch bản Trình diễn (Demo) & Phản biện Bảo vệ Đồ án
 
 **Thời lượng dự kiến:** 7 – 8 phút  
-**Môi trường trình diễn:** Visual Studio Code (Split Terminal) + Trình duyệt mở song song Streamlit (`localhost:8501`) và CoreIOT (`app.coreiot.io`).
+**Môi trường trình diễn:** VS Code (Split Terminal) + Trình duyệt mở song song **Local Gateway Web (`http://127.0.0.1:8501`)**, **ESP32-S3 Edge Web (`http://<ESP_IP>/`)**, và **CoreIOT Cloud (`https://app.coreiot.io`)**.
 
 ---
 
 ## Phần 1: Trình tự Demo Trực tiếp (4 Màn)
 
-### Màn 1: Tổng quan Kiến trúc & Tầng Biên PlatformIO (1.5 phút)
-* **Thao tác:** Mở sơ đồ trong `docs/architecture/SYSTEM_ARCHITECTURE.md` và cấu trúc dự án trong VS Code Explorer. Nếu có phần cứng Yolo UNO, chỉ rõ cảm biến DHT20, ánh sáng, LCD 1602, Relay quạt và BLE Node.
-* **Thuyết minh:** Trình bày kiến trúc 3 tầng (Edge – Gateway – Cloud), nhấn mạnh vai trò của PC Gateway trong việc chạy mô hình AI cục bộ và làm cầu nối giao thức giữa Serial UART với CoreIOT MQTT Gateway API (`PC_Room_Gateway` quản lý thiết bị con `YoloUNO_Room1`).
+### Màn 1: Phần cứng Biên ESP32-S3 & Webserver Nhúng LAN (`T03`, `T07`) — 2 phút
+1. Chỉ rõ đấu nối Grove trên mạch Yolo UNO (DHT20 I2C, Light ADC, LCD 1602 luân phiên 2 trang, quạt GPIO 6, 4 LED NeoPixel, nút nhấn A/B).
+2. Mở trình duyệt tới IP hiển thị trên LCD (`T07`): bật/tắt quạt qua LAN và lưu ngưỡng vào Flash NVS, chứng minh mạch chạy độc lập ngay cả khi tắt PC Gateway.
 
-### Màn 2: Giám sát Cục bộ & Điều khiển Hai Chiều Đa Tầng (2 phút)
-* **Thao tác:**
-  1. Khởi chạy `python -m gateway.main` ở Terminal trái và `streamlit run gateway/ui/local_dashboard.py` ở Terminal phải của VS Code.
-  2. Đặt trình duyệt chia đôi màn hình: bên trái là **Streamlit Local Dashboard**, bên phải là **CoreIOT Cloud Dashboard**.
-  3. Bấm **Bật Quạt** trên CoreIOT Dashboard $\rightarrow$ chỉ rõ log `[RPC RX]` và `[RPC TX]` trên Terminal VS Code cùng trạng thái quạt trên Streamlit chuyển sang `ĐANG BẬT 🟢`.
-* **Thuyết minh:** Chứng minh luồng đồng bộ thời gian thực hai chiều giữa Cloud, Gateway và thiết bị biên với độ trễ dưới 1 giây.
+### Màn 2: Web Local Đa phòng (`unslop`) — Phòng chính Thật + Phòng Python Giả lập (`T10`, `T15`) — 2 phút
+1. Mở `http://127.0.0.1:8501`:
+   - Phòng chính **`YoloUNO_Room1`** đang nhận telemetry trực tiếp từ phần cứng ESP32-S3 (`serial`), hiển thị đầy đủ BLE RSSI & Packet Loss.
+   - Bấm **Thêm phòng giả lập**, tạo nhanh `SimRoom_2` (hồ sơ *Phòng máy Server*) chạy bằng Python.
+2. Quan sát trên CoreIOT Cloud (`T15`): thiết bị con `SimRoom_2` tự động xuất hiện và nhận telemetry song song với `YoloUNO_Room1` thông qua Gateway `PC_Room_Gateway`.
 
-### Màn 3: Suy luận AI Bất thường, Tự động hóa RuleChain & Cảnh báo (3 phút)
-* **Thao tác:**
-  1. Bấm **Tắt Quạt** trên Streamlit để đưa mạch về trạng thái quạt tắt (`MANUAL`).
-  2. Bấm nút **🔥 Giả lập quá nhiệt** trên Streamlit (hoặc hơ ấm cảm biến DHT20 nếu dùng mạch thật).
-  3. Chỉ rõ diễn biến đồng bộ trên 3 màn hình:
-     - **Gateway & Streamlit:** Nhiệt độ tăng vượt `30°C`, sau 2 mẫu liên tiếp mô hình Isolation Forest chuyển sang **`🚨 CẢNH BÁO BẤT THƯỜNG (ANOMALY)`** và ghi vào bảng **Nhật ký sự kiện**.
-     - **CoreIOT RuleChain (`T12`):** Tự động phát hiện điều kiện vượt ngưỡng/AI bất thường và gửi lệnh RPC `setFan(true)` xuống bật quạt làm mát.
-     - **CoreIOT Alarm & Notification (`T13`):** Bảng **Alarms** xuất hiện cảnh báo `Critical` và chuông thông báo góc trên bên phải nhảy số báo động.
-* **Thuyết minh:** Giải thích sự phối hợp giữa **Edge/Gateway AI** (phát hiện đa biến nhiệt độ + độ ẩm) và **Cloud RuleChain** (tự động phản ứng xử lý sự cố và gửi thông báo cho người quản trị).
+### Màn 3: AI Phát hiện Sớm Trước Ngưỡng, BLE Failover, Store-and-Forward & RuleChain (`T03`, `T08`, `T09`, `T12`, `T13`, `N06`) — 2.5 phút
+1. **AI chuỗi thời gian (`T09`) & Sự kiện (`N06`):** Trên `SimRoom_2`, chọn kịch bản **Tăng nhiệt nhanh (trước 30 °C)**. Chỉ ra AI chuyển sang `Anomaly` kèm lý do `Early rapid heat climb (+... °C)` trước khi chạm 30 °C; mở tab **Sự kiện ghi nhận (N06)**, bấm **Xác nhận** và **Xuất CSV**.
+2. **BLE Failover (`T03`) & Store-and-Forward (`T08`):** Rút cáp USB khỏi ESP32-S3 (giữ nguồn) để hệ thống chuyển kênh sang `BLE`, và ngắt mạng tạm thời để xem hàng đợi `offline_outbox` tích lũy rồi tự đẩy bù 0% mất gói khi nối lại mạng.
+3. **RuleChain & Alarm (`T11`, `T12`, `T13`):** Trên CoreIOT, cho thấy RuleChain tự bật quạt khi quá nhiệt / AI bất thường và tự tắt khi nguội `<= 29 °C && AI Normal` ở chế độ `AUTO`, đồng thời sinh Alarm `CRITICAL`/`MAJOR`.
 
-### Màn 4: Kiểm thử Tự động & Tổng kết (1 phút)
-* **Thao tác:** Chạy nhanh lệnh `python -m unittest discover -s tests -p "test_*.py" -v` trong VS Code Terminal cho thấy toàn bộ 4 test case E2E đạt `OK`.
+### Màn 4: Kiểm thử Tự động & Đo đạc Định lượng Chương 4 — 1 phút
+1. Chạy `python -m unittest discover -s tests -p "test_*.py" -v`.
+2. Chạy `python -m tests.benchmark_metrics --trials 100` để show bảng số liệu `mean / min / max / p95` phục vụ Chương 4 báo cáo.
 
 ---
 
-## Phần 2: Câu hỏi Phản biện Thường gặp (Q&A)
+## Phần 2: Câu hỏi Phản biện Trọng tâm (Q&A)
 
-1. **Câu hỏi 1: Tại sao không cho ESP32-S3 (Yolo UNO) gửi thẳng dữ liệu lên CoreIOT mà phải đi qua PC Gateway?**
-   * *Trả lời:* PC Gateway đảm nhiệm 3 vai trò mà vi điều khiển hạn chế tài nguyên khó thực hiện tối ưu: (1) Chạy mô hình học máy **Isolation Forest** (`scikit-learn`) phân tích bất thường ngay tại mạng cục bộ kể cả khi rớt Internet; (2) Thu thập và hợp nhất dữ liệu từ nhiều giao thức biên khác nhau (Serial UART + BLE Node); (3) Quản lý tập trung nhiều thiết bị con qua chuẩn **ThingsBoard Gateway API** (`v1/gateway/*`) chỉ với một kết nối MQTT duy nhất.
-
-2. **Câu hỏi 2: Làm thế nào mô hình AI tránh được tình trạng báo động giả khi cảm biến bị nhiễu tức thời 1 mẫu?**
-   * *Trả lời:* Lớp `AnomalyDetector` áp dụng cơ chế cửa sổ xác nhận liên tiếp (`consecutive_threshold=2`). Một điểm dữ liệu nhiễu đơn lẻ sẽ làm tăng bộ đếm nội bộ nhưng chưa phát cờ `Anomaly`; chỉ khi từ 2 chu kỳ đo liên tiếp trở lên đều rơi vào vùng bất thường thì hệ thống mới kích hoạt cảnh báo và đẩy sự kiện.
-
-3. **Câu hỏi 3: Khi chạy đồng thời tiến trình nền `gateway/main.py` và giao diện `Streamlit`, làm sao tránh xung đột đọc/ghi dữ liệu?**
-   * *Trả lời:* Chỉ duy nhất tiến trình `gateway/main.py` nắm giữ kết nối cổng Serial và MQTT. Giao diện Streamlit giao tiếp gián tiếp thông qua các tệp JSON được ghi theo cơ chế **Atomic Write** (ghi ra tệp tạm gắn `PID` và `ThreadID` rồi gọi `os.replace` ở mức hệ điều hành), đảm bảo không bao giờ xảy ra lỗi đọc nửa chừng hoặc tranh chấp phần cứng.
+1. **AI trên Gateway (`T09`) có ưu điểm gì hơn một câu lệnh `if (temp > 30)`?**
+   * *Trả lời:* Mô hình `Isolation Forest` sử dụng **6 đặc trưng chuỗi thời gian** (`temp`, `hum`, `light`, `temp_rise_rate`, `hum_rise_rate`, `temp_dev_pos`), được huấn luyện trên các episode chuẩn hóa và đánh giá trên tập Test độc lập. Kết quả thực nghiệm cho thấy AI phát hiện sớm các đợt gia tăng nhiệt đột ngột (`Early rapid heat climb`) khi nhiệt độ mới ở mức `27–29°C` và đạt `F1` cao hơn, tỉ lệ báo động giả (`FPR`) thấp hơn ngưỡng tĩnh.
+2. **Phòng chính ESP32-S3 và các phòng Python giả lập phối hợp như thế nào trên cùng Gateway?**
+   * *Trả lời:* `DeviceBridge` quản lý phòng chính qua luồng Serial UART + BLE `BleakScanner/GATT` (`source=serial|ble`), đồng thời sinh các luồng `SimulatedRoomRunner` độc lập cho những phòng thêm từ Web Local. Mọi phòng đi chung qua `AnomalyDetector` tách cửa sổ riêng, lưu chung vào SQLite WAL và ánh xạ thành các thiết bị con độc lập qua `v1/gateway/*` (`T15`).
+3. **Cơ chế chống mất dữ liệu khi rớt mạng & chống race condition giữa Gateway và Web Local là gì?**
+   * *Trả lời:* Gateway sử dụng **SQLite chế độ WAL (`Write-Ahead Logging`)** làm điểm lưu trữ dùng chung an toàn đa luồng/đa tiến trình. Lệnh từ Web Local đi qua bảng `ui_commands` và được truy vết độ trễ ACK trong `command_audit`; dữ liệu gửi CoreIOT thất bại được xếp vào `offline_outbox` FIFO và tự đồng bộ bù khi có mạng trở lại.

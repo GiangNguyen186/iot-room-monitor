@@ -1,15 +1,17 @@
-# Bảng Tổng hợp Minh chứng Kỹ thuật Hệ thống IoT Room Monitor
+# Bảng Tổng hợp Minh chứng Kỹ thuật (`ThongBao_BaiTapLon_IoT`)
 
-| Nhóm tầng | Mã / Hạng mục | Nội dung kỹ thuật triển khai | Tệp mã nguồn / Cấu hình | Tệp minh chứng (`docs/evidence/`) |
-| :--- | :--- | :--- | :--- | :--- |
-| **Tầng Biên (Edge)** | `T01` – `T02` | Đọc cảm biến DHT20, ánh sáng, hiển thị LCD 1602 & điều khiển Relay quạt (`AUTO`/`MANUAL`) | `firmware/src/main.cpp` | `T01_T02_edge_sensors_lcd.png` |
-| **Tầng Biên (Edge)** | `T03` | Giao tiếp không dây tầm gần BLE giữa nút cảm biến phụ và Yolo UNO / Gateway | `firmware/src/`, `gateway/core/device_bridge.py` | `T03_ble_communication.png` |
-| **Tầng Biên (Edge)** | `T04` – `T06` | Truyền thông Serial UART đóng gói JSON hai chiều giữa Yolo UNO và PC Gateway | `firmware/src/main.cpp`, `gateway/core/device_bridge.py` | `T04_T06_serial_protocol.png` |
-| **Tầng Biên (Edge)** | `T07` | Webserver nhúng trực tiếp trên ESP32-S3 giám sát & điều khiển qua mạng LAN | `firmware/src/` | `T07_esp32_webserver.png` |
-| **Tầng Gateway** | `T08`, `T15` | Kết nối MQTT Gateway API, tự động đăng ký thiết bị con (`v1/gateway/connect`) & xử lý RPC hai chiều | `gateway/core/coreiot_client.py`, `gateway/main.py` | `T08_gateway_flow.png` |
-| **Tầng Gateway** | `T09` | Mô hình học máy Isolation Forest phát hiện bất thường nhiệt độ/độ ẩm thời gian thực | `gateway/ai/anomaly_detector.py` | `T09_ai_anomaly_detection.png` |
-| **Tầng Gateway** | `T10` | Giao diện giám sát, biểu đồ thời gian thực, nhật ký sự kiện AI và bảng điều khiển cục bộ Streamlit | `gateway/ui/local_dashboard.py` | `T10_streamlit_dashboard.png` |
-| **Tầng Cloud** | `T11` | Dashboard đám mây `Smart Room Environment Dashboard` (Value cards, Time series chart, Single Switch) | `docs/architecture/coreiot_dashboard.json` | `T11_coreiot_dashboard.png` |
-| **Tầng Cloud** | `T12` | RuleChain tự động hóa: phát hiện `temperature > 30` hoặc `ai_status == 'Anomaly'` $\rightarrow$ gửi RPC `setFan(true)` | `docs/architecture/coreiot_rulechain.json` | `T12_rulechain_diagram.png` |
-| **Tầng Cloud** | `T13` | Quy tắc sinh/xóa cảnh báo `Critical` trên Device Profile, Notification Center và bảng `Alarms table` | `docs/architecture/coreiot_dashboard.json` | `T13_alarm_notification.png` |
-| **Tích hợp** | `E2E` | Kiểm thử tích hợp tự động toàn tuyến & vận hành trên VS Code / PlatformIO | `tests/test_e2e_integration.py`, `docs/VSCODE_LAB_GUIDE.md` | `LAB_hardware_demo.jpg` |
+Danh sách ánh xạ chính xác **9 mã công nghệ Bảng A** (`T03`, `T07`, `T08`, `T09`, `T10`, `T11`, `T12`, `T13`, `T15`) và **1 mã nâng cao Bảng B** (`N06`) vào mã nguồn và tệp minh chứng.
+
+| Nhóm tầng | Mã | Hạng mục công nghệ | Điểm | Mã nguồn / Cấu hình chính | Minh chứng (`docs/evidence/`) | Trạng thái |
+| :--- | :--- | :--- | :---: | :--- | :--- | :--- |
+| **Tầng Biên (Edge)** | `T03` | Giao tiếp không dây BLE (`YoloUNO_EnvNode`: Advertising `0xFFE0` + GATT Notify `seq_id`, RSSI, đo `packet_loss` & auto failover) | `1.5` | `firmware/src/main.cpp`, `gateway/core/device_bridge.py` | `T03_ble_communication.png` *(chụp khi test mạch thật)* | Code & Test xong; chờ ảnh Lab |
+| **Tầng Biên (Edge)** | `T07` | Webserver HTTP nhúng trên ESP32-S3 (`PROGMEM`, cổng `80`, REST API `/api/status`, `/api/fan`, `/api/mode`, `/api/threshold`) | `1.0` | `firmware/lib/LocalWebServer/`, `firmware/src/main.cpp` | `T07_esp32_webserver.png` *(chụp trình duyệt trỏ IP Yolo UNO)* | Code & Build xong; chờ ảnh Lab |
+| **Tầng Gateway** | `T08` | IoT Gateway PC tổng hợp Serial/BLE + Phòng giả lập Python, Store-and-Forward SQLite, phân phối lệnh xuống mạch | `1.0` | `gateway/main.py`, `gateway/core/device_bridge.py`, `gateway/storage/db_manager.py` | `T08_gateway_flow.png` + `CHAPTER4_BENCHMARK_RESULTS.md` | Sẵn sàng |
+| **Tầng Gateway** | `T09` | Mô hình AI Time-Series `Isolation Forest` 6 đặc trưng + Explainable Diagnosis chạy cục bộ trên Gateway | `1.0` | `gateway/ai/{features.py,train_model.py,anomaly_detector.py,data_collector.py}` | `T09_ai_train_metrics.txt` + `T09_ai_anomaly_detection.png` | Metric & Model v2.0 xong |
+| **Tầng Gateway** | `T10` | Giao diện giám sát & điều khiển cục bộ trên Gateway (thiết kế lại bằng `unslop`, đa phòng ESP32-S3 + Python Simulators) | `1.0` | `gateway/ui/local_dashboard.py`, `gateway/ui/static/*` | `T10_local_web_multiroom.png` *(chụp `127.0.0.1:8501`)* | Code & API test xong |
+| **Tầng Gateway (Nâng cao)** | `N06` | Dashboard thiết kế riêng phát hiện & ghi nhận sự kiện bền vững (`SQLite` + lọc + Acknowledge + CSV Export) | `1.0` | `gateway/storage/db_manager.py`, `gateway/ui/static/*`, `gateway/main.py` | `N06_event_center_sql.png` + file CSV xuất từ Web Local | Code & Test xong |
+| **Tầng Cloud** | `T11` | Dashboard giám sát & điều khiển từ xa trên CoreIOT (15 widget, Single Switch, Mode Toggle, AI Score/Reason, BLE RSSI) | `1.0` | `docs/architecture/coreiot_dashboard.json` | `T11_coreiot_dashboard.png` *(chụp lại sau khi import bản v2)* | JSON v2 xong; cập nhật ảnh |
+| **Tầng Cloud** | `T12` | RuleChain tự động bật/tắt quạt hysteresis (`<=29°C`, JS hợp lệ) & tạo/xóa Alarm | `1.0` | `docs/architecture/coreiot_rulechain.json` | `T12_rulechain_diagram.png` *(chụp lại RuleChain v2)* | JSON v2 đã sửa bug JS |
+| **Tầng Cloud** | `T13` | Quy tắc Alarm đa cấp (`CRITICAL`/`MAJOR`) với điều kiện xóa `AND` & Notification Center | `0.5` | `docs/architecture/coreiot_device_profile.json`, `docs/architecture/coreiot_rulechain.json` | `T13_alarm_notification.png` | Có sẵn + bổ sung Profile JSON |
+| **Tầng Cloud** | `T15` | Đồng bộ đa thiết bị con động qua CoreIOT Gateway API (`PC_Room_Gateway` $\leftrightarrow$ `YoloUNO_Room1` + `SimRoom_*`) | `2.0` | `gateway/core/coreiot_client.py`, `gateway/main.py` | `T15_child_device_telemetry.png` | Có sẵn + hỗ trợ đa phòng |
+| **Đo đạc Chương 4** | `E2E` | Kiểm thử tự động toàn tuyến & bảng số liệu đo đạc lặp $N$ lần | `—` | `tests/test_*.py`, `tests/benchmark_metrics.py` | `CHAPTER4_BENCHMARK_RESULTS.md`, `LAB_hardware_demo.jpg` | Tự động hóa hoàn chỉnh |

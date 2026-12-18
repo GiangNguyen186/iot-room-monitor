@@ -1,60 +1,47 @@
-# Kiến trúc Tổng thể Hệ thống IoT Room Monitor
+# Kiến trúc Tổng thể Hệ thống IoT Room Monitor (v2.0)
 
-## 1. Mô hình Kiến trúc 3 Tầng (Edge – Gateway – Cloud)
+## 1. Mô hình Kiến trúc 3 Tầng & Đa phòng
 
-Hệ thống được thiết kế theo mô hình phân tầng chuẩn IoT Công nghiệp & Dân dụng, tách biệt rõ trách nhiệm thu thập/chấp hành thời gian thực tại biên, xử lý thông minh tại Gateway cục bộ và trực quan hóa/tự động hóa trên nền tảng đám mây CoreIOT:
+Hệ thống tách biệt rõ tầng biên vật lý (Yolo UNO ESP32-S3 cho phòng chính), tầng Gateway thông minh đa phòng (hỗ trợ mở rộng không giới hạn phòng giả lập bằng Python, lưu trữ SQLite WAL và AI chuỗi thời gian) và tầng Cloud CoreIOT:
 
 ```text
 +-----------------------------------------------------------------------------------+
 |                        TẦNG CLOUD (CoreIOT / ThingsBoard)                         |
-|  - Smart Room Environment Dashboard (T11): Value Cards, Time Series, RPC Switch   |
-|  - Root Rule Chain (T12): Kiểm tra (temp > 30 || ai_status == 'Anomaly') -> RPC   |
-|  - Alarm & Notification Center (T13): Sinh/xóa cảnh báo Critical & Chuông báo     |
+|  - Smart Room Environment Dashboard v2 (T11): 15 widgets, Switch Fan & Mode       |
+|  - Root Rule Chain (T12): Auto On/Off hysteresis bằng JS + Alarm Create/Clear     |
+|  - Device Profile Alarms & Notification (T13): Điều kiện xóa AND nghiêm ngặt      |
+|  - Gateway Sync (T15): PC_Room_Gateway đồng bộ động YoloUNO_Room1 + SimRoom_*   |
 +-----------------------------------------+-----------------------------------------+
                                           ^  |
-                  MQTT Gateway API        |  |  MQTT Gateway RPC
-                (v1/gateway/telemetry)    |  |  (v1/gateway/rpc)
-                                          |  v
+         MQTT (connect, telemetry, attr)  |  |  MQTT (rpc, shared attributes)
+         + SQLite offline_outbox FIFO     |  v
 +-----------------------------------------------------------------------------------+
 |                     TẦNG IOT GATEWAY CỤC BỘ (PC / Python 3)                       |
-|  - CoreIOTClient (T08, T15): Đồng bộ thiết bị con YoloUNO_Room1 & RPC 2 chiều     |
-|  - AnomalyDetector (T09): Mô hình Isolation Forest + lọc nhiễu 2 mẫu liên tiếp    |
-|  - IoTGatewayOrchestrator (gateway/main.py): Điều phối đa luồng & ghi IPC atomic  |
-|  - Streamlit Local Dashboard (T10): Giám sát thời gian thực & điều khiển tại chỗ  |
+|  - Room Registry & DeviceBridge (T03, T08):                                       |
+|      * Phòng chính (YoloUNO_Room1): Serial JSON + BLE Adv/GATT Failover           |
+|      * Phòng thêm mới (SimRoom_2..N): Bộ mô phỏng nhiệt/ẩm/ánh sáng Python        |
+|  - Per-Room Explainable AI (T09): Isolation Forest 6 đặc trưng chuỗi thời gian    |
+|  - DatabaseManager (SQLite WAL): history, offline_outbox, event_logs, audit       |
+|  - Local Web UI (T10, N06): Starlette + Unslopped HTML/CSS/JS, Thêm/Xóa phòng    |
 +-----------------------------------------+-----------------------------------------+
                                           ^  |
-                    Serial UART JSON      |  |  Serial UART JSON Command
-                   (115200 bps / Mock)    |  |  ({"cmd": "setFan", ...})
+                USB Serial JSON / BLE     |  |  Serial Command JSON + ACK
+                (115200 bps + T03 RSSI)   |  |  (setFan / setMode / setThreshold)
                                           |  v
 +-----------------------------------------------------------------------------------+
-|                   TẦNG THIẾT BỊ BIÊN (Yolo UNO ESP32-S3 / PlatformIO)             |
-|  - Cảm biến & Chấp hành (T01, T02): DHT20, Cảm biến ánh sáng, Relay Quạt, LCD     |
-|  - Giao tiếp không dây tầm gần (T03): BLE Node quảng bá dữ liệu môi trường phụ    |
-|  - Webserver nội bộ LAN (T07): Giám sát & bật/tắt quạt trực tiếp qua IP nội bộ    |
+|            TẦNG THIẾT BỊ BIÊN PHÒNG CHÍNH (Yolo UNO ESP32-S3 / PlatformIO)        |
+|  - SensorManager: DHT20 I2C (lọc trung vị 3 mẫu) + Light ADC 12-bit               |
+|  - ActuatorDisplay: Quạt hysteresis (NVS), LCD 1602, 4 LED NeoPixel, 2 nút nhấn   |
+|  - BLE Server (T03): YoloUNO_EnvNode (Scan Response 0xFFE0 + GATT Notify seq_id)  |
+|  - Embedded Webserver (T07): HTTP cổng 80 (PROGMEM) hiển thị & điều khiển LAN     |
 +-----------------------------------------------------------------------------------+
 ```
 
 ---
 
-## 2. Phân rã Luồng Dữ liệu Hai Chiều
+## 2. Cơ chế Đa phòng & Độ tin cậy
 
-### 2.1. Luồng Dữ liệu Chiều Lên (Uplink Telemetry & AI Inference)
-1. **Thu thập tại biên (chu kỳ 2 giây):** Yolo UNO đọc nhiệt độ (`temp`), độ ẩm (`hum`), cường độ ánh sáng (`light`), trạng thái quạt (`fan_state`), chế độ (`AUTO`/`MANUAL`), trạng thái nút BLE (`ble_active`) và đóng gói thành chuỗi JSON gửi qua cổng Serial UART (`115200 bps`) lên PC Gateway.
-2. **Suy luận AI tại Gateway (`T09`):** `AnomalyDetector` chuẩn hóa cặp giá trị `(temp, hum)` và đưa qua mô hình **Isolation Forest** đã huấn luyện sẵn. Để chống báo động giả do nhiễu cảm biến đơn điểm, trạng thái chỉ chuyển sang `Anomaly` khi có tối thiểu **2 mẫu liên tiếp** vượt ngưỡng bất thường (`consecutive_threshold=2`).
-3. **Đồng bộ cục bộ & Đám mây:**
-   - `IoTGatewayOrchestrator` ghi bản chụp trạng thái mới nhất ra `runtime_state.json` bằng cơ chế **Atomic Write** (tệp tạm gắn `PID` + `ThreadID` rồi `os.replace`) để giao diện Streamlit (`T10`) đọc liên tục mỗi 2 giây mà không gây tranh chấp cổng Serial.
-   - `CoreIOTClient` đóng gói bản tin theo chuẩn **ThingsBoard MQTT Gateway API** (`v1/gateway/telemetry`) dưới danh nghĩa thiết bị con `YoloUNO_Room1` (`T15`).
-
-### 2.2. Luồng Điều khiển & Tự động hóa Chiều Xuống (Downlink RPC)
-1. **Kích hoạt lệnh:** Lệnh điều khiển có thể xuất phát từ 3 nguồn:
-   - Người dùng gạt công tắc `Single Switch` trên CoreIOT Dashboard (`T11`).
-   - CoreIOT `Root Rule Chain` tự động phát hiện `temperature > 30` hoặc `ai_status == 'Anomaly'` và kích hoạt node `RPC Call Request` gửi lệnh `setFan(true)` (`T12`).
-   - Người dùng bấm nút điều khiển trực tiếp trên giao diện Streamlit cục bộ (`T10`).
-2. **Thực thi & Phản hồi xác nhận:**
-   - Gateway nhận bản tin tại topic `v1/gateway/rpc`, trích xuất `id` yêu cầu, chuyển tiếp lệnh xuống `DeviceBridge` (gửi JSON qua Serial hoặc cập nhật bộ giả lập), đồng thời gửi gói phản hồi kèm đúng `id` ngược lại `v1/gateway/rpc` trong vòng dưới `200ms` để đảm bảo giao diện Cloud không bị lỗi `Request timeout`.
-
----
-
-## 3. Khả năng Chịu lỗi & Vận hành Linh hoạt
-* **Chế độ Dual-Mode (Mock / Hardware):** Thông qua biến `USE_MOCK_DEVICE` trong `.env`, toàn bộ tầng Gateway, AI, Streamlit và CoreIOT Cloud vận hành đồng nhất cả khi chạy giả lập trên VS Code lẫn khi kết nối phần cứng thật tại phòng Lab.
-* **Tự động kết nối lại (Auto-Reconnect):** `CoreIOTClient` tích hợp cơ chế `reconnect_delay_set` của `paho-mqtt`, tự động đăng ký lại topic `v1/gateway/rpc` và đồng bộ thiết bị con `v1/gateway/connect` ngay khi mạng Internet phục hồi.
+1. **Phân tách rõ Phòng thật & Phòng giả lập:** Phòng chính `YoloUNO_Room1` gắn cố định phần cứng ESP32-S3 (`is_primary=true`, không cho xóa), nhận dữ liệu thật qua Serial USB hoặc tự failover sang BLE `T03`. Các phòng thêm từ Web Local (`T10`) chạy `SimulatedRoomRunner` độc lập bằng Python và được `CoreIOTClient` đăng ký thành thiết bị con riêng trên CoreIOT (`T15`).
+2. **Store-and-Forward chống mất dữ liệu:** Khi MQTT rớt mạng, mọi gói telemetry giữ nguyên dấu thời gian `ts` được ghi vào SQLite `offline_outbox` và đẩy bù FIFO ngay khi nối lại mạng.
+3. **AI Chuỗi thời gian độc lập theo phòng (`T09`):** Mỗi phòng sở hữu một cửa sổ trượt `SlidingWindowFeatureBuffer` riêng để tính tốc độ tăng nhiệt (`temp_rise_rate`), tốc độ tăng ẩm (`hum_rise_rate`) và độ lệch trung bình động (`temp_dev_pos`), tránh nhiễu chéo giữa các phòng và phát hiện bất thường sớm trước khi chạm ngưỡng 30 °C.
+4. **Ghi nhận sự kiện bền vững (`N06`):** Mọi sự cố AI, quá nhiệt, BLE failover, lỗi cảm biến DHT20, mất kết nối phần cứng/Cloud đều lưu SQLite `event_logs` kèm trạng thái xác nhận (Acknowledge) và xuất CSV.
