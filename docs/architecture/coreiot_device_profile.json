@@ -1,0 +1,172 @@
+{
+  "name": "SmartRoomNode",
+  "description": "Device profile for YoloUNO_Room1 (ESP32-S3 hardware) and Python-simulated SmartRooms synced through PC_Room_Gateway (T13, T15).",
+  "type": "DEFAULT",
+  "transportType": "DEFAULT",
+  "provisionType": "DISABLED",
+  "defaultQueueName": "Main",
+  "profileData": {
+    "configuration": {
+      "type": "DEFAULT"
+    },
+    "transportConfiguration": {
+      "type": "DEFAULT"
+    },
+    "provisionConfiguration": {
+      "type": "DISABLED",
+      "provisionDeviceSecret": null
+    },
+    "alarms": [
+      {
+        "id": "smartroom-overtemp-critical",
+        "alarmType": "High Temperature Critical",
+        "createRules": {
+          "CRITICAL": {
+            "condition": {
+              "condition": [
+                {
+                  "key": { "type": "TIME_SERIES", "key": "temperature" },
+                  "valueType": "NUMERIC",
+                  "predicate": {
+                    "type": "NUMERIC",
+                    "operation": "GREATER_OR_EQUAL",
+                    "value": { "defaultValue": 30.0 }
+                  }
+                }
+              ]
+            },
+            "schedule": { "type": "ANY_TIME" },
+            "alarmDetails": "Room temperature reached or exceeded 30.0 C threshold."
+          }
+        },
+        "clearRule": {
+          "condition": {
+            "condition": [
+              {
+                "key": { "type": "TIME_SERIES", "key": "temperature" },
+                "valueType": "NUMERIC",
+                "predicate": {
+                  "type": "NUMERIC",
+                  "operation": "LESS_OR_EQUAL",
+                  "value": { "defaultValue": 29.0 }
+                }
+              },
+              {
+                "key": { "type": "TIME_SERIES", "key": "ai_status" },
+                "valueType": "STRING",
+                "predicate": {
+                  "type": "STRING",
+                  "operation": "NOT_EQUAL",
+                  "value": { "defaultValue": "Anomaly" },
+                  "ignoreCase": true
+                }
+              }
+            ],
+            "spec": { "type": "SIMPLE" }
+          },
+          "schedule": { "type": "ANY_TIME" },
+          "alarmDetails": "Temperature cooled to <= 29.0 C AND AI status returned to Normal."
+        },
+        "propagate": true,
+        "propagateToOwner": false,
+        "propagateToTenant": false
+      },
+      {
+        "id": "smartroom-ai-anomaly-major",
+        "alarmType": "AI Environment Anomaly",
+        "createRules": {
+          "MAJOR": {
+            "condition": {
+              "condition": [
+                {
+                  "key": { "type": "TIME_SERIES", "key": "ai_status" },
+                  "valueType": "STRING",
+                  "predicate": {
+                    "type": "STRING",
+                    "operation": "EQUAL",
+                    "value": { "defaultValue": "Anomaly" },
+                    "ignoreCase": true
+                  }
+                }
+              ]
+            },
+            "schedule": { "type": "ANY_TIME" },
+            "alarmDetails": "Gateway Time-Series Isolation Forest detected abnormal rate-of-change or multivariate drift."
+          }
+        },
+        "clearRule": {
+          "condition": {
+            "condition": [
+              {
+                "key": { "type": "TIME_SERIES", "key": "ai_status" },
+                "valueType": "STRING",
+                "predicate": {
+                  "type": "STRING",
+                  "operation": "EQUAL",
+                  "value": { "defaultValue": "Normal" },
+                  "ignoreCase": true
+                }
+              },
+              {
+                "key": { "type": "TIME_SERIES", "key": "temperature" },
+                "valueType": "NUMERIC",
+                "predicate": {
+                  "type": "NUMERIC",
+                  "operation": "LESS_OR_EQUAL",
+                  "value": { "defaultValue": 29.0 }
+                }
+              }
+            ],
+            "spec": { "type": "SIMPLE" }
+          },
+          "schedule": { "type": "ANY_TIME" }
+        },
+        "propagate": true,
+        "propagateToOwner": false,
+        "propagateToTenant": false
+      },
+      {
+        "id": "smartroom-sensor-fault",
+        "alarmType": "Edge Sensor Communication Fault",
+        "createRules": {
+          "CRITICAL": {
+            "condition": {
+              "condition": [
+                {
+                  "key": { "type": "TIME_SERIES", "key": "sensor_ok" },
+                  "valueType": "BOOLEAN",
+                  "predicate": {
+                    "type": "BOOLEAN",
+                    "operation": "EQUAL",
+                    "value": { "defaultValue": false }
+                  }
+                }
+              ]
+            },
+            "schedule": { "type": "ANY_TIME" },
+            "alarmDetails": "DHT20 I2C checksum/disconnect failure reported by Edge node."
+          }
+        },
+        "clearRule": {
+          "condition": {
+            "condition": [
+              {
+                "key": { "type": "TIME_SERIES", "key": "sensor_ok" },
+                "valueType": "BOOLEAN",
+                "predicate": {
+                  "type": "BOOLEAN",
+                  "operation": "EQUAL",
+                  "value": { "defaultValue": true }
+                }
+              }
+            ]
+          },
+          "schedule": { "type": "ANY_TIME" }
+        },
+        "propagate": true,
+        "propagateToOwner": false,
+        "propagateToTenant": false
+      }
+    ]
+  }
+}
