@@ -22,7 +22,7 @@ class TestEndToEndIoTPipeline(unittest.TestCase):
 
     def test_01_device_bridge_mock_telemetry_and_commands(self):
         received = []
-        bridge = DeviceBridge(use_mock=True, on_telemetry=received.append)
+        bridge = DeviceBridge(port="/dev/null_mock_port", use_mock=True, on_telemetry=received.append)
         bridge.start()
         try:
             deadline = time.time() + 4.0
@@ -137,34 +137,158 @@ class TestEndToEndIoTPipeline(unittest.TestCase):
             else "TEST_DUMMY_TOKEN"
         )
         with patch.object(settings, "COREIOT_GATEWAY_TOKEN", token_val):
-            orch = IoTGatewayOrchestrator()
-            orch.cloud.publish_telemetry = MagicMock(return_value=True)
+            with tempfile.TemporaryDirectory() as db_tmp:
+                from gateway.storage.db_manager import DatabaseManager
+                temp_state = os.path.join(db_tmp, "runtime_state.json")
+                with patch.object(settings, "SHARED_STATE_PATH", temp_state):
+                    db = DatabaseManager(db_path=os.path.join(db_tmp, "e2e_orch.db"))
+                    try:
+                        orch = IoTGatewayOrchestrator(db=db, bridge=DeviceBridge(use_mock=True))
+                        if orch.cloud is not None:
+                            orch.cloud.publish_telemetry = MagicMock(return_value=True)
 
-            orch._on_device_telemetry(
-                {
-                    "temp": 27.5,
-                    "hum": 60.0,
-                    "light": 80,
-                    "fan_state": False,
-                    "mode": "AUTO",
-                    "ip": "192.168.1.50",
-                    "ble_active": True,
-                    "source": "mock",
-                }
-            )
-            self.assertIsNotNone(orch._latest_snapshot)
-            self.assertFalse(orch._latest_snapshot["fan_state"])
+                        orch._on_device_telemetry(
+                            {
+                                "temp": 27.5,
+                                "hum": 60.0,
+                                "light": 80,
+                                "fan_state": False,
+                                "mode": "AUTO",
+                                "ip": "192.168.1.50",
+                                "ble_active": True,
+                                "source": "mock",
+                            }
+                        )
+                        self.assertIsNotNone(orch._latest_snapshot)
+                        self.assertFalse(orch._latest_snapshot["fan_state"])
 
-            res = orch._on_cloud_rpc("YoloUNO_Room1", {"method": "setFan", "params": True})
-            self.assertTrue(res)
-            self.assertTrue(orch._latest_snapshot["fan_state"])
-            self.assertEqual(orch._latest_snapshot["mode"], "MANUAL")
+                        res = orch._on_cloud_rpc("YoloUNO_Room1", {"method": "setFan", "params": True})
+                        self.assertTrue(res)
+                        self.assertTrue(orch._latest_snapshot["fan_state"])
+                        self.assertEqual(orch._latest_snapshot["mode"], "MANUAL")
+                    finally:
+                        db.close()
 
         with tempfile.TemporaryDirectory() as tmpdir:
             test_file = os.path.join(tmpdir, "state.json")
             atomic_write_json(test_file, {"ok": True})
             with open(test_file, "r", encoding="utf-8") as f:
                 self.assertEqual(json.load(f), {"ok": True})
+
+    def test_05_multi_room_end_to_end_with_simulated_heat_spike(self):
+        """Full multi-room pipeline: add Python room, inject early heat spike, detect N06 + AI."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            from gateway.storage.db_manager import DatabaseManager
+            temp_state = os.path.join(tmpdir, "runtime_state.json")
+            with patch.object(settings, "SHARED_STATE_PATH", temp_state):
+                db = DatabaseManager(db_path=os.path.join(tmpdir, "e2e_multi.db"))
+                try:
+                    db.create_simulated_room("SimRoom_E2E", "E2E Simulated Lab", profile="lab_room")
+                    bridge = DeviceBridge(use_mock=True)
+                    cloud = CoreIOTClient(token="TEST_DUMMY_TOKEN", db=db)
+                    cloud.client = MagicMock()
+                    mock_pub = MagicMock()
+                    mock_pub.rc = 0
+                    cloud.client.publish.return_value = mock_pub
+                    cloud.connected = True
+
+                    orch = IoTGatewayOrchestrator(db=db, bridge=bridge, cloud=cloud)
+                    # Baseline normal samples for SimRoom_E2E
+                    for step in range(3):
+                        orch._on_device_telemetry(
+                            {
+                                "room_id": "SimRoom_E2E",
+                                "seq_id": step + 1,
+                                "temp": 25.0,
+                                "hum": 60.0,
+                                "light": 75,
+                                "fan_state": False,
+                                "mode": "AUTO",
+                                "source": "simulator",
+                            }
+                        )
+                    # Rapid climb BEFORE crossing 30C threshold
+                    for step, temp_val in enumerate((26.8, 28.4), start=4):
+                        orch._on_device_telemetry(
+                            {
+                                "room_id": "SimRoom_E2E",
+                                "seq_id": step,
+                                "temp": temp_val,
+                                "hum": 64.0,
+                                "light": 75,
+                                "fan_state": False,
+                                "mode": "AUTO",
+                                "source": "simulator",
+                            }
+                        )
+
+                    hist = db.get_telemetry_history("SimRoom_E2E", limit=10)
+                    self.assertEqual(len(hist), 5)
+                    self.assertEqual(hist[-1]["ai_status"], "Anomaly")
+                    self.assertIn("Early rapid heat climb", hist[-1]["ai_reason"])
+
+                    events = db.list_events(room_id="SimRoom_E2E")
+                    self.assertTrue(any(ev["category"] == "AI_ANOMALY" for ev in events))
+                    self.assertTrue(any(ev["category"] == "ROOM_ADDED" for ev in events))
+                finally:
+                    db.close()
+
+    def test_06_ui_set_mode_auto_and_rulechain_cooloff_guard(self):
+        """Switching to AUTO with custom lower threshold must persist AUTO and ignore <=29C RuleChain echo."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            from gateway.storage.db_manager import DatabaseManager
+            temp_state = os.path.join(tmpdir, "runtime_state.json")
+            with patch.object(settings, "SHARED_STATE_PATH", temp_state):
+                db = DatabaseManager(db_path=os.path.join(tmpdir, "e2e_guard.db"))
+                try:
+                    db.update_room_config("YoloUNO_Room1", temp_threshold=28.0, temp_hysteresis=27.0)
+                    bridge = DeviceBridge(use_mock=True)
+                    cloud = CoreIOTClient(token="TEST_DUMMY_TOKEN", db=db)
+                    cloud.client = MagicMock()
+                    mock_pub = MagicMock()
+                    mock_pub.rc = 0
+                    cloud.client.publish.return_value = mock_pub
+                    cloud.connected = True
+
+                    orch = IoTGatewayOrchestrator(db=db, bridge=bridge, cloud=cloud)
+                    db.enqueue_ui_command("YoloUNO_Room1", "setFan", True, origin="local_web")
+                    orch._process_ui_command_queue()
+                    orch._on_device_telemetry(
+                        {
+                            "room_id": "YoloUNO_Room1",
+                            "seq_id": 10,
+                            "temp": 28.5,
+                            "hum": 45.0,
+                            "light": 60,
+                            "fan_state": True,
+                            "mode": "MANUAL",
+                            "source": "mock_fallback",
+                        }
+                    )
+                    db.enqueue_ui_command("YoloUNO_Room1", "setMode", "AUTO", origin="local_web")
+                    orch._process_ui_command_queue()
+                    self.assertEqual(orch._latest_snapshot["mode"], "AUTO")
+
+                    # Hardware reports AUTO + fan ON (28.5 >= 28.0 threshold)
+                    orch._on_device_telemetry(
+                        {
+                            "room_id": "YoloUNO_Room1",
+                            "seq_id": 11,
+                            "temp": 28.5,
+                            "hum": 45.0,
+                            "light": 60,
+                            "fan_state": True,
+                            "mode": "AUTO",
+                            "source": "mock_fallback",
+                        }
+                    )
+                    # Immediate CoreIOT RuleChain cool-off echo (hardcoded <= 29C) must be blocked
+                    res = orch._on_cloud_rpc("YoloUNO_Room1", {"method": "setFan", "params": False})
+                    self.assertTrue(res)
+                    self.assertEqual(orch._latest_snapshot["mode"], "AUTO")
+                    self.assertTrue(orch._latest_snapshot["fan_state"])
+                finally:
+                    db.close()
 
 
 if __name__ == "__main__":

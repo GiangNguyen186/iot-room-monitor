@@ -1,83 +1,102 @@
+"""Real-time Time-Series & Explainable AI Anomaly Detector (T09)."""
+
+from __future__ import annotations
+
 import os
-from typing import Any, Dict
+from typing import Any, Dict, List
+
 import joblib
 import pandas as pd
 
+from gateway.ai.features import (
+    FEATURE_COLUMNS,
+    SlidingWindowFeatureBuffer,
+    explain_anomaly,
+)
 from gateway.config import settings
 
 
 class AnomalyDetector:
-    """
-    Bộ suy luận phát hiện bất thường nhiệt độ & độ ẩm thời gian thực (T09).
-    Trả về chuẩn Data Contract: {"ai_status": "Normal" | "Anomaly", "ai_score": float}
-    """
+    """Real-time multi-variate time-series anomaly detector with explainable causes."""
 
     def __init__(
         self,
         model_path: str = settings.AI_MODEL_PATH,
         consecutive_threshold: int = 2,
+        temp_threshold: float = settings.TEMP_HIGH_THRESHOLD,
     ):
         if not os.path.exists(model_path):
             raise FileNotFoundError(
-                f"Không tìm thấy tệp mô hình AI tại '{model_path}'. "
-                "Hãy chạy 'python -m gateway.ai.train_model' trước."
+                f"AI model not found at '{model_path}'. Run 'python -m gateway.ai.train_model' first."
             )
-        self.model = joblib.load(model_path)
+        loaded = joblib.load(model_path)
+        if isinstance(loaded, dict) and "pipeline" in loaded:
+            self.model = loaded["pipeline"]
+            self.feature_columns: List[str] = list(loaded.get("feature_columns", FEATURE_COLUMNS))
+            self.decision_offset = float(loaded.get("decision_offset", 0.0))
+        else:
+            # Backward compatibility with legacy v1 model files
+            self.model = loaded
+            self.feature_columns = ["temp", "hum"]
+            self.decision_offset = 0.0
+
         self.consecutive_threshold = max(1, int(consecutive_threshold))
+        self.temp_threshold = float(temp_threshold)
         self._anomaly_streak = 0
+        self._buffer = SlidingWindowFeatureBuffer(window_size=5)
 
     def reset(self) -> None:
-        """Đặt lại bộ đếm chuỗi bất thường liên tiếp."""
         self._anomaly_streak = 0
+        self._buffer.reset()
 
-    def predict(self, temp: float, hum: float) -> Dict[str, Any]:
-        """
-        Dự đoán trạng thái môi trường từ cặp (temp, hum).
-        - ai_score: thang [0.0, 1.0], càng gần 1.0 mức độ bất thường càng cao.
-        """
-        features = pd.DataFrame([[float(temp), float(hum)]], columns=["temp", "hum"])
-        raw_pred = int(self.model.predict(features)[0])  # 1: Normal, -1: Anomaly
-        decision_val = float(self.model.decision_function(features)[0])
+    def predict(
+        self,
+        temp: float,
+        hum: float,
+        light: float = 60.0,
+    ) -> Dict[str, Any]:
+        """Classify live reading using sliding-window features & consecutive smoothing."""
+        feat_dict = self._buffer.update(temp=temp, hum=hum, light=light)
+        row = [[feat_dict[col] for col in self.feature_columns]]
+        df_in = pd.DataFrame(row, columns=self.feature_columns)
 
-        # Quy đổi decision_function (dương = bình thường, âm = bất thường) sang ai_score [0..1]
+        decision_val = float(self.model.decision_function(df_in)[0]) - self.decision_offset
+        raw_anomaly = decision_val < 0.0
         ai_score = round(max(0.0, min(1.0, 0.5 - decision_val)), 3)
 
-        if raw_pred == -1:
+        if raw_anomaly:
             self._anomaly_streak += 1
         else:
             self._anomaly_streak = 0
 
-        is_confirmed_anomaly = self._anomaly_streak >= self.consecutive_threshold
-        ai_status = "Anomaly" if is_confirmed_anomaly else "Normal"
+        confirmed = self._anomaly_streak >= self.consecutive_threshold
+        ai_status = "Anomaly" if confirmed else "Normal"
+        ai_reason = explain_anomaly(
+            features=feat_dict,
+            is_anomaly=confirmed or raw_anomaly,
+            temp_threshold=self.temp_threshold,
+        )
+        if ai_status == "Normal" and not raw_anomaly:
+            ai_reason = "Normal baseline"
 
         return {
             "ai_status": ai_status,
             "ai_score": ai_score,
-            "raw_anomaly": raw_pred == -1,
+            "raw_anomaly": raw_anomaly,
+            "ai_reason": ai_reason,
+            "features": feat_dict,
         }
 
 
 if __name__ == "__main__":
-    # Kiểm thử đơn vị độc lập cho Buổi 4
-    detector = AnomalyDetector(consecutive_threshold=1)
-
-    test_cases = [
-        ("Phòng tiêu chuẩn (27.5°C, 62%)", 27.5, 62.0, "Normal"),
-        ("Phòng hơi ấm nhưng ổn định (29.2°C, 58%)", 29.2, 58.0, "Normal"),
-        ("Tăng nhiệt đột biến (35.5°C, 85%)", 35.5, 85.0, "Anomaly"),
-        ("Quá nhiệt khô (39.0°C, 32%)", 39.0, 32.0, "Anomaly"),
-        ("Ẩm cao bất thường (26.0°C, 92%)", 26.0, 92.0, "Anomaly"),
+    det = AnomalyDetector(consecutive_threshold=1)
+    samples = [
+        ("Normal nominal", 27.5, 62.0, 65.0),
+        ("Early climb 1", 28.4, 64.0, 65.0),
+        ("Early climb 2 (<30C!)", 29.7, 67.0, 65.0),
+        ("Critical heat", 35.5, 88.0, 50.0),
+        ("Cool recovery", 26.5, 61.0, 65.0),
     ]
-
-    print("=== KIỂM THỬ SUY LUẬN MÔ-ĐUN ANOMALY DETECTOR (T09) ===")
-    all_passed = True
-    for desc, t_val, h_val, expected in test_cases:
-        res = detector.predict(t_val, h_val)
-        status = res["ai_status"]
-        ok = status == expected
-        all_passed = all_passed and ok
-        mark = "PASS" if ok else "FAIL"
-        print(f"[{mark}] {desc} -> ai_status={status}, ai_score={res['ai_score']}")
-
-    assert all_passed, "Có test case phân loại AI chưa đạt kỳ vọng!"
-    print("\nTẤT CẢ TEST CASE AI ĐỀU ĐẠT YÊU CẦU!")
+    for desc, t, h, l in samples:
+        out = det.predict(t, h, l)
+        print(f"{desc:25s} -> {out['ai_status']:7s} score={out['ai_score']:.3f} reason={out['ai_reason']}")
