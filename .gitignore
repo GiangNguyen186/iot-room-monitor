@@ -16,12 +16,17 @@ __pycache__/
 # Environment & Secrets
 .env
 gateway/config/secrets.py
+firmware/include/secrets.h
 
 # OS & Temp files
 .DS_Store
 Thumbs.db
 *.tmp
 
-# Runtime IPC state files
+# Runtime IPC & SQLite Persistence
 gateway/config/runtime_state.json
 gateway/config/ui_commands.json
+gateway/data/
+*.db
+*.db-wal
+*.db-shm
